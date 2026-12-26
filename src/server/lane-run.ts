@@ -212,9 +212,23 @@ export async function runLane(inbound: WireProtocol, outbound: WireProtocol, a: 
             responsesReanchor = relay.reanchored;
         }
         // —— INPUT CONVERSION: wire -> core (inbound adapter) ——
+        // #9434 "no store, no plane": the egress plane's identity/ref machinery
+        // (toCore's ""-id minting, kernel assignRefs' egress path, stampEgressRids,
+        // the record leg) all REQUIRE the op-log store. When the gate is ON but no
+        // store is available (persistence disabled, sqlite sidecar missing, or a
+        // network backend where egressOpLogStore() is null), the plane cannot
+        // function: an egress-on toCore mints "" ids that assignRefs then skips,
+        // leaving the session with zero refs and a dead compress/fold. Degrade to
+        // the documented off-plane identity (h_ content-hash ids + counter refs) and
+        // warn loudly (rule 0: no silent fallback). When a store IS present this is
+        // identical to egressPlaneGateOn() — no behavior change on the normal path.
+        const egressPlaneActive = egressPlaneGateOn() && getStore().egressOpLogStore() !== null;
+        if (egressPlaneGateOn() && !egressPlaneActive) {
+            log("warn", "[" + sessionId + "] egress plane gated ON but no op-log store available — egress identity and recording disabled for this turn (off-plane h_ refs, no ledger writes) (#9434)");
+        }
         const coreOut = incrView !== undefined
             ? { msgs: incrView.core, systemText: incrView.systemText }
-            : inA.toCore(parsed, { egressPlaneOn: egressPlaneGateOn() });
+            : inA.toCore(parsed, { egressPlaneOn: egressPlaneActive });
         let msgs = coreOut.msgs;
         clientSystem = coreOut.systemText;
         // #9275: did THIS turn's client carry a system? Captured before the
@@ -248,7 +262,7 @@ export async function runLane(inbound: WireProtocol, outbound: WireProtocol, a: 
         let egressAuth: EgressAuthorityOutcome | null = null;
         let egressSwapApplied = false;
         let egTailFrom = -1;
-        if (!isTitleGen && egressPlaneGateOn()) {
+        if (!isTitleGen && egressPlaneActive) {
             egressArmed = egressAuthorityArmed({ sideRequest: isTitleGen, internalFallback });
             const st = getStore().egressOpLogStore();
             if (st) {
@@ -272,7 +286,7 @@ export async function runLane(inbound: WireProtocol, outbound: WireProtocol, a: 
         const absorbActive = absorbBlock?.enabled === true && shouldInject && !isCompactionTrigger && !egMode;
         const blockOpsActive = effectiveBlockOpsEnabled(pluginMode, config, opts.compress.blockOps) && shouldInject && !isCompactionTrigger;
         const rulesActive = rulesEnabled(config) && shouldInject && !isCompactionTrigger && !egMode;
-        const loopConfig = { ...config, absorb: absorbActive ? absorbBlock : undefined, egressPlaneOn: egressPlaneGateOn() };
+        const loopConfig = { ...config, absorb: absorbActive ? absorbBlock : undefined, egressPlaneOn: egressPlaneActive };
         const { dshRebased } = detectAndRebaseNativeCompaction({ session, msgs, knownRefsBefore: undefined, log, sessionId, titleGen: isTitleGen, compactsClientSide: laneDecisions.profile.compactsClientSide, checkCodex: false, codexHost: false });
         // #9389 review: the old producer also skipped the fold-call reconcile on
         // the PROMPT form (aa89b88^ prepare-responses.ts:631 gated it with

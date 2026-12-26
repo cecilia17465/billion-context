@@ -711,11 +711,20 @@ export function prepareResponsesCompact(
     // half-applied fold.
     const prevState = session.state;
     try {
-        const projection = responsesToCore(forgeBody, { egressPlaneOn: egressPlaneGateOn() });
+        // #9434 "no store, no plane": the egress identity/ref machinery requires
+        // the op-log store. When the gate is ON but no store is available, degrade
+        // to off-plane identity (h_ ids + counter refs) so the forged compact still
+        // gets refs — otherwise "" ids are skipped by assignRefs and the committed
+        // state has zero refs (dead compress/fold), same as #8082. Warn loudly.
+        const egressPlaneActive = egressPlaneGateOn() && getStore().egressOpLogStore() !== null;
+        if (egressPlaneGateOn() && !egressPlaneActive) {
+            log("warn", `[${session.id}] codex compact: egress plane gated ON but no op-log store available — forging with off-plane identity (h_ refs, no ledger writes) (#9434)`);
+        }
+        const projection = responsesToCore(forgeBody, { egressPlaneOn: egressPlaneActive });
         // The forged handoff is one-shot with no tool channel: strip absorb so
         // no [ACP absorb] instruction bakes into the forged history, and run
         // the absorb view so absorbed pairs stay hidden in it (wire parity).
-        const compactConfig: Config = { ...config, absorb: undefined, egressPlaneOn: egressPlaneGateOn() };
+        const compactConfig: Config = { ...config, absorb: undefined, egressPlaneOn: egressPlaneActive };
         // #8949: codex is idless — the forged handoff must carry server-issued
         // r<rid> identity before the ARMED kernel (egressPlaneOn) sees it.
         const stampedMsgs = stampEgressRids(getStore()?.egressOpLogStore(), session.id, projection.msgs, undefined);
